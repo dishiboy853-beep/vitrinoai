@@ -1,0 +1,190 @@
+"""Montaj uslublari katalogi, rang tuzatish (grade) filtrlari, shablon va trend boshlang'ich ma'lumotlari.
+
+Har bir uslub — REJA PARAMETRLARI to'plami. Montaj rejasini algoritm (yoki ixtiyoriy lokal LLM
+parametrlarni tanlashda yordam berib) shu parametrlar asosida tuzadi. Quyidagi `implemented` ro'yxati
+dvigatel HAQIQATDA nima qila olishini ko'rsatadi; `not_available` — hozircha mavjud emas.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+# FFmpeg filtr zanjirlari (render va uslub preview uchun)
+GRADES: dict[str, dict[str, str]] = {
+    "none": {"name": "Asl rang", "vf": ""},
+    "cinematic": {"name": "Kino ranglari", "vf": "eq=contrast=1.08:saturation=0.88:gamma=0.97,colorbalance=rs=-0.04:gs=-0.01:bs=0.06:rh=0.05:gh=0.01:bh=-0.04"},
+    "vivid": {"name": "Yorqin", "vf": "eq=contrast=1.10:saturation=1.35"},
+    "soft": {"name": "Yumshoq", "vf": "eq=contrast=0.92:saturation=0.85:brightness=0.03"},
+    "warm": {"name": "Iliq", "vf": "colorbalance=rs=0.06:gs=0.01:bs=-0.05:rm=0.04:bm=-0.03,eq=saturation=1.05"},
+    "cool": {"name": "Sovuq", "vf": "colorbalance=rs=-0.04:bs=0.07:rh=-0.03:bh=0.05"},
+    "commercial": {"name": "Reklama (toza)", "vf": "eq=contrast=1.06:saturation=1.15:brightness=0.01"},
+    "bw": {"name": "Oq-qora", "vf": "hue=s=0,eq=contrast=1.12"},
+    "dramatic": {"name": "Dramatik", "vf": "eq=contrast=1.20:saturation=0.80:gamma=0.92,vignette=PI/5"},
+}
+
+TRANSITIONS = {"none": "Kesish (o'tishsiz)", "crossfade": "Aralashish (crossfade)", "dip": "Qoradan chiqish (dip to black)"}
+
+IMPLEMENTED = [
+    "Sahna (shot) aniqlash va kadrlarni o'tkirlik/ekspozitsiya/kontrast bo'yicha baholash",
+    "Qora kadr va sukunat qismlarini aniqlash va chetlab o'tish",
+    "Takroriy sahnalarni topish (perceptual hash)",
+    "Beat grid (energiya + avtokorrelyatsiya) va beat'ga moslab kesish",
+    "Crossfade / dip-to-black o'tishlari, rang tuzatish (grade)",
+    "Doimiy sekinlashtirish (slow motion) tanlangan kadrlarga",
+    "Subtitr (agar transkripsiya mavjud bo'lsa) va matn sarlavhalari (ASS orqali burn-in)",
+    "Sukutlarni olib tashlash (podcast/intervyu)",
+]
+NOT_AVAILABLE = [
+    "Silliq tezlik egri chizig'i (speed ramp) — faqat doimiy tezlik",
+    "Match cut, split screen, zoom transition — hozircha mavjud emas",
+    "Spiker (kim gapirayotgani) ajratish — hozircha mavjud emas",
+    "Kamera almashinuvi (ko'p kamerali sinxronlash) — hozircha mavjud emas",
+    "Kadr mazmunini tushunish (vision-language) — model ulanmagan",
+    "Diagramma va grafika yaratish — hozircha mavjud emas",
+]
+
+# selection: ustuvorlik vaznlari (quality, motion, sharp); order: kadrlar tartibi
+STYLES: list[dict[str, Any]] = [
+    {"id": "cinematic", "name": "CINEMATIC", "tagline": "Kino ruhidagi sokin va chiroyli montaj",
+     "description": "Eng chiroyli, o'tkir va yaxshi yoritilgan kadrlar; uzunroq planlar, silliq aralashish, kino ranglari, eng harakatli kadrlarga sekinlashtirish.",
+     "features": ["Kino ranglari", "Uzun kadrlar", "Silliq crossfade", "Sekinlashtirilgan kadrlar", "Musiqa ustun"],
+     "swatch": ["#0b1b2e", "#c9883a"], "grade": "cinematic",
+     "duration": {"min": 15, "default": 60, "max": 600}, "shot": {"avg": 4.5, "min": 2.5, "max": 9.0},
+     "weights": {"quality": 0.55, "motion": 0.15, "sharp": 0.30}, "order": "chrono",
+     "transition": {"type": "crossfade", "duration": 0.7}, "slowmo": {"factor": 0.5, "count": 2},
+     "beat_sync": False, "subtitles": False, "title": "intro", "music": {"volume": 0.85, "orig_volume": 0.25}, "speech": False},
+    {"id": "trailer", "name": "TRAILER", "tagline": "Kuchli kirish, o'sib boruvchi shiddat",
+     "description": "Eng kuchli kadr bilan ochiladi, keyin kadrlar harakat intensivligi bo'yicha o'sib boradi; tez kesish, dramatik rang.",
+     "features": ["Kuchli kirish (hook)", "O'sib boruvchi intensivlik", "Dinamik kesish", "Dramatik rang", "Sarlavha"],
+     "swatch": ["#12081f", "#c0392b"], "grade": "dramatic",
+     "duration": {"min": 10, "default": 45, "max": 180}, "shot": {"avg": 2.0, "min": 0.8, "max": 4.0},
+     "weights": {"quality": 0.35, "motion": 0.45, "sharp": 0.20}, "order": "intensity_up",
+     "transition": {"type": "dip", "duration": 0.25}, "slowmo": {"factor": 0.6, "count": 1},
+     "beat_sync": True, "subtitles": False, "title": "intro", "music": {"volume": 0.9, "orig_volume": 0.15}, "speech": False},
+    {"id": "viral", "name": "VIRAL / TREND", "tagline": "Tez, ritmik, e'tiborni ushlab turuvchi",
+     "description": "Qisqa kadrlar, beat'ga mos kesish (musiqa bo'lsa), eng harakatli sahnalar, yorqin ranglar; dinamik subtitr (transkripsiya bo'lsa).",
+     "features": ["Tez montaj", "Beat sync", "Yorqin ranglar", "Dinamik subtitr", "Qisqa kadrlar"],
+     "swatch": ["#2a0a52", "#22d3ee"], "grade": "vivid",
+     "duration": {"min": 6, "default": 20, "max": 90}, "shot": {"avg": 1.2, "min": 0.5, "max": 2.5},
+     "weights": {"quality": 0.25, "motion": 0.60, "sharp": 0.15}, "order": "mixed",
+     "transition": {"type": "none", "duration": 0.0}, "slowmo": None,
+     "beat_sync": True, "subtitles": True, "title": None, "music": {"volume": 0.9, "orig_volume": 0.3}, "speech": False, "caption_anim": "pop"},
+    {"id": "aesthetic", "name": "AESTHETIC / VISUAL", "tagline": "Sokin ritm, yumshoq ranglar",
+     "description": "Eng o'tkir va ravshan kadrlar, kam harakat, yumshoq ranglar, minimal o'tishlar.",
+     "features": ["Chiroyli kadrlar", "Sokin ritm", "Yumshoq ranglar", "Minimal o'tish"],
+     "swatch": ["#2d2147", "#f0b8c8"], "grade": "soft",
+     "duration": {"min": 10, "default": 30, "max": 240}, "shot": {"avg": 3.2, "min": 1.8, "max": 6.0},
+     "weights": {"quality": 0.45, "motion": -0.20, "sharp": 0.45}, "order": "chrono",
+     "transition": {"type": "crossfade", "duration": 0.4}, "slowmo": None,
+     "beat_sync": False, "subtitles": False, "title": None, "music": {"volume": 0.8, "orig_volume": 0.2}, "speech": False},
+    {"id": "commercial", "name": "COMMERCIAL", "tagline": "Reklama roligi tuzilishi",
+     "description": "Toza va yorqin ranglar, o'rtacha tezlik, ochilish va yakun ('CTA') matni. CTA matnini SIZ kiritasiz — tizim matn to'qimaydi.",
+     "features": ["Toza ranglar", "Reklama tuzilishi", "CTA yozuvi (siz kiritgan matn)", "Professional ovoz balansi"],
+     "swatch": ["#0a2540", "#3b82f6"], "grade": "commercial",
+     "duration": {"min": 6, "default": 30, "max": 120}, "shot": {"avg": 2.2, "min": 1.0, "max": 4.0},
+     "weights": {"quality": 0.50, "motion": 0.25, "sharp": 0.25}, "order": "intensity_up",
+     "transition": {"type": "crossfade", "duration": 0.25}, "slowmo": None,
+     "beat_sync": True, "subtitles": False, "title": "intro_cta", "music": {"volume": 0.8, "orig_volume": 0.2}, "speech": False},
+    {"id": "storytelling", "name": "STORYTELLING", "tagline": "Kirish, rivojlanish, yakun",
+     "description": "Material xronologik tartibda; uch pardaga (kirish/rivojlanish/yakun) bo'linadi, har pardadan eng yaxshi kadrlar tanlanadi.",
+     "features": ["3 parda tuzilishi", "Xronologik tartib", "Muhim kadrlarni saralash", "Hissiy musiqa"],
+     "swatch": ["#1c1233", "#e0a96d"], "grade": "warm",
+     "duration": {"min": 20, "default": 90, "max": 900}, "shot": {"avg": 4.0, "min": 2.0, "max": 8.0},
+     "weights": {"quality": 0.55, "motion": 0.15, "sharp": 0.30}, "order": "acts",
+     "transition": {"type": "crossfade", "duration": 0.5}, "slowmo": None,
+     "beat_sync": False, "subtitles": True, "title": "intro", "music": {"volume": 0.6, "orig_volume": 0.8}, "speech": False},
+    {"id": "music_video", "name": "MUSIC VIDEO", "tagline": "Musiqa ritmiga moslangan",
+     "description": "Kadrlar musiqa beat'lariga mos kesiladi. Audio fayl (musiqa) yuklash tavsiya etiladi; bo'lmasa beat grid yo'q va ritm taxminiy.",
+     "features": ["Beat detection", "Ritmik kesish", "Harakatli kadrlar", "Dramatik rang"],
+     "swatch": ["#1a0b3a", "#a855f7"], "grade": "vivid",
+     "duration": {"min": 15, "default": 60, "max": 600}, "shot": {"avg": 2.0, "min": 0.7, "max": 5.0},
+     "weights": {"quality": 0.30, "motion": 0.50, "sharp": 0.20}, "order": "mixed",
+     "transition": {"type": "none", "duration": 0.0}, "slowmo": {"factor": 0.5, "count": 2},
+     "beat_sync": True, "subtitles": False, "title": None, "music": {"volume": 1.0, "orig_volume": 0.0}, "speech": False},
+    {"id": "documentary", "name": "DOCUMENTARY", "tagline": "Tabiiy, nutq ravshan",
+     "description": "Tabiiy xronologik montaj, original ovoz ustun, subtitr (transkripsiya bo'lsa), uzun sukunatlar qisqartiriladi.",
+     "features": ["Tabiiy montaj", "Xronologik", "Subtitr", "Ovoz ravshanligi"],
+     "swatch": ["#101a24", "#7a8b99"], "grade": "none",
+     "duration": {"min": 20, "default": 120, "max": 2700}, "shot": {"avg": 6.0, "min": 3.0, "max": 14.0},
+     "weights": {"quality": 0.5, "motion": 0.1, "sharp": 0.4}, "order": "chrono",
+     "transition": {"type": "crossfade", "duration": 0.4}, "slowmo": None,
+     "beat_sync": False, "subtitles": True, "title": "intro", "music": {"volume": 0.12, "orig_volume": 1.0}, "speech": True},
+    {"id": "podcast", "name": "PODCAST / INTERVIEW", "tagline": "Sukutlarni olib tashlash va subtitr",
+     "description": "Nutq qismlari saqlanadi, uzoq sukutlar olib tashlanadi (jump cut), subtitr (transkripsiya bo'lsa). Takrorlarni avtomatik topish va spiker ajratish — hozircha mavjud emas.",
+     "features": ["Sukutlarni aniqlash va kesish", "Subtitr", "Ovoz ravshanligi"],
+     "swatch": ["#0f172a", "#38bdf8"], "grade": "none",
+     "duration": {"min": 10, "default": 600, "max": 2700}, "shot": {"avg": 20.0, "min": 1.0, "max": 120.0},
+     "weights": {"quality": 0.3, "motion": 0.0, "sharp": 0.3}, "order": "chrono",
+     "transition": {"type": "none", "duration": 0.0}, "slowmo": None,
+     "beat_sync": False, "subtitles": True, "title": None, "music": {"volume": 0.0, "orig_volume": 1.0}, "speech": True, "silence_cut": True},
+    {"id": "travel", "name": "TRAVEL / VLOG", "tagline": "Eng chiroyli sahnalar, harakatli ritm",
+     "description": "Eng chiroyli sahnalar xronologik tartibda, o'rtacha tezlik, iliq kinematik ranglar. Joy nomlarini SIZ sarlavha sifatida qo'shasiz.",
+     "features": ["Eng chiroyli sahnalar", "Harakatli montaj", "Musiqa", "Kinematik ranglar"],
+     "swatch": ["#0b2a3a", "#f59e0b"], "grade": "warm",
+     "duration": {"min": 15, "default": 60, "max": 600}, "shot": {"avg": 2.8, "min": 1.2, "max": 6.0},
+     "weights": {"quality": 0.45, "motion": 0.25, "sharp": 0.30}, "order": "chrono",
+     "transition": {"type": "crossfade", "duration": 0.35}, "slowmo": {"factor": 0.6, "count": 1},
+     "beat_sync": True, "subtitles": False, "title": "intro", "music": {"volume": 0.85, "orig_volume": 0.3}, "speech": False},
+    {"id": "sports", "name": "SPORTS", "tagline": "Harakat va urg'u",
+     "description": "Eng harakatli kadrlar tanlanadi, eng kuchli lahzalar (audio cho'qqilari bilan mos tushsa) sekinlashtiriladi, tezkor ritm.",
+     "features": ["Harakatli kadrlar", "Slow motion", "Tezkor montaj", "Yorqin rang"],
+     "swatch": ["#07142b", "#ef4444"], "grade": "vivid",
+     "duration": {"min": 8, "default": 40, "max": 300}, "shot": {"avg": 1.8, "min": 0.8, "max": 4.0},
+     "weights": {"quality": 0.20, "motion": 0.65, "sharp": 0.15}, "order": "mixed",
+     "transition": {"type": "none", "duration": 0.0}, "slowmo": {"factor": 0.4, "count": 3},
+     "beat_sync": True, "subtitles": False, "title": None, "music": {"volume": 0.9, "orig_volume": 0.4}, "speech": False},
+    {"id": "corporate", "name": "CORPORATE / EDUCATION", "tagline": "Tushunarli ketma-ketlik",
+     "description": "Xronologik, tushunarli ketma-ketlik, ochilish sarlavhasi, subtitr (transkripsiya bo'lsa). Diagramma/grafika yaratish — hozircha mavjud emas.",
+     "features": ["Tushunarli ketma-ketlik", "Sarlavha", "Subtitr", "Toza ranglar"],
+     "swatch": ["#0b1f3a", "#60a5fa"], "grade": "commercial",
+     "duration": {"min": 15, "default": 120, "max": 2700}, "shot": {"avg": 7.0, "min": 3.0, "max": 20.0},
+     "weights": {"quality": 0.5, "motion": 0.0, "sharp": 0.5}, "order": "chrono",
+     "transition": {"type": "crossfade", "duration": 0.3}, "slowmo": None,
+     "beat_sync": False, "subtitles": True, "title": "intro", "music": {"volume": 0.10, "orig_volume": 1.0}, "speech": True},
+]
+
+STYLE_BY_ID = {s["id"]: s for s in STYLES}
+
+
+def public_style(s: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in s.items()}
+
+
+DEFAULT_TEMPLATES = [
+    {"id": "tpl_reels_viral", "name": "Reels / TikTok — Viral 9:16 (20 s)", "style_id": "viral",
+     "description": "Vertikal 1080×1920, 30 FPS, qisqa tezkor montaj.", "settings": {"width": 1080, "height": 1920, "fps": 30, "target_duration": 20}},
+    {"id": "tpl_youtube_cinematic", "name": "YouTube — Cinematic 16:9 (60 s)", "style_id": "cinematic",
+     "description": "1920×1080, 24 FPS kino ritmi.", "settings": {"width": 1920, "height": 1080, "fps": 24, "target_duration": 60}},
+    {"id": "tpl_ad_square", "name": "Reklama — Commercial 1:1 (30 s)", "style_id": "commercial",
+     "description": "Kvadrat 1080×1080, 30 FPS.", "settings": {"width": 1080, "height": 1080, "fps": 30, "target_duration": 30}},
+    {"id": "tpl_trailer", "name": "Trailer 16:9 (45 s)", "style_id": "trailer",
+     "description": "1920×1080, 24 FPS, dramatik.", "settings": {"width": 1920, "height": 1080, "fps": 24, "target_duration": 45}},
+    {"id": "tpl_podcast", "name": "Podcast / Intervyu 16:9 (10 daqiqa)", "style_id": "podcast",
+     "description": "Sukutlarni kesish + subtitr.", "settings": {"width": 1920, "height": 1080, "fps": 30, "target_duration": 600}},
+    {"id": "tpl_travel", "name": "Travel vlog 16:9 (60 s)", "style_id": "travel",
+     "description": "1920×1080, iliq ranglar.", "settings": {"width": 1920, "height": 1080, "fps": 30, "target_duration": 60}},
+]
+
+DEFAULT_TRENDS = [
+    {"name": "Beat sync", "category": "Ritm", "engine_support": "yes",
+     "description": "Kadrlar musiqa zarbalariga mos kesiladi.",
+     "how_it_works": "Audio energiyasidan beat grid hisoblanadi; kadr uzunliklari beat'larga yaxlitlanadi. Audio (musiqa) fayli kerak."},
+    {"name": "Speed ramp", "category": "Tezlik", "engine_support": "partial",
+     "description": "Tezlik silliq o'zgarishi (sekin → tez).",
+     "how_it_works": "Hozircha faqat DOIMIY tezlik (masalan 0.5×) tanlangan kadrga qo'llanadi. Silliq egri chiziq yo'q."},
+    {"name": "Match cut", "category": "O'tish", "engine_support": "no",
+     "description": "Shakli/harakati o'xshash ikki kadr orasida kesish.", "how_it_works": "Hozircha mavjud emas (kadr mazmunini tushunish talab qiladi)."},
+    {"name": "Kinetic typography", "category": "Matn", "engine_support": "partial",
+     "description": "Harakatlanuvchi matn.", "how_it_works": "Faqat oddiy animatsiyalar (fade, pop) subtitr/sarlavhada. Murakkab kinetik matn yo'q."},
+    {"name": "Split screen", "category": "Kompozitsiya", "engine_support": "no",
+     "description": "Ekranni bir nechta qismga bo'lish.", "how_it_works": "Hozircha mavjud emas."},
+    {"name": "Cinematic grading", "category": "Rang", "engine_support": "yes",
+     "description": "Kino ranglari.", "how_it_works": "FFmpeg eq/colorbalance filtrlari bilan 'grade' sifatida qo'llanadi."},
+    {"name": "Storytelling arc", "category": "Tuzilma", "engine_support": "yes",
+     "description": "Kirish-rivojlanish-yakun.", "how_it_works": "Material uch pardaga bo'linib, har pardadan eng yaxshi kadrlar tanlanadi."},
+    {"name": "Dynamic captions", "category": "Matn", "engine_support": "yes",
+     "description": "Animatsiyali subtitr.", "how_it_works": "Whisper transkripsiyasi (agar yoqilgan bo'lsa) ASS subtitr sifatida fade/pop animatsiya bilan."},
+    {"name": "Zoom transition", "category": "O'tish", "engine_support": "no",
+     "description": "Zoom bilan o'tish.", "how_it_works": "Hozircha mavjud emas."},
+    {"name": "Jump cut (sukutsiz)", "category": "Ritm", "engine_support": "yes",
+     "description": "Gap orasidagi sukutlarni olib tashlash.", "how_it_works": "FFmpeg silencedetect natijasi bo'yicha sukut qismlari kesiladi."},
+]
