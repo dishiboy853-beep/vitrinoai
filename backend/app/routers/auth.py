@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import db
@@ -211,6 +217,59 @@ def login(body: LoginIn, request: Request, response: Response) -> dict[str, Any]
     csrf = create_session(response, request, user["id"])
     user = dict(db.q1("SELECT * FROM users WHERE id = ?", (user["id"],)))
     return {"ok": True, **me_payload(user, csrf)}
+
+
+_SSO_USED: dict[str, float] = {}
+_SSO_NEXT_OK = ("/ai-studio-admin/", "/admin/")
+
+
+def _sso_verify(token: str, secret: str) -> dict[str, Any] | None:
+    try:
+        body, sig = token.split(".", 1)
+        want = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, sig):
+            return None
+        data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("email"), str) or not isinstance(data.get("jti"), str):
+        return None
+    exp = data.get("exp")
+    now = time.time()
+    if not isinstance(exp, (int, float)) or exp < now or exp > now + 120:
+        return None
+    return data
+
+
+@router.get("/sso")
+def sso(request: Request, t: str = "", next: str = "/ai-studio-admin/index.html") -> Response:
+    """Portfolio admin paneldan bir martalik imzolangan token bilan kirish (parol so'ramaydi).
+    Faqat AI Studio'da allaqachon mavjud admin/moderator hisobiga kiradi; yangi hisob yaratmaydi."""
+    secret = settings().sso_secret
+    if not secret:
+        raise HTTPException(404, "Bir martalik kirish sozlanmagan.")
+    rate_limit(request, "sso", 20, 60)
+    data = _sso_verify(t[:2000], secret)
+    if data is None:
+        security_event("sso_failed", request, details={"reason": "token"})
+        raise HTTPException(401, "Kirish havolasi yaroqsiz yoki muddati tugagan.")
+    now = time.time()
+    for k in [k for k, v in _SSO_USED.items() if v < now]:
+        _SSO_USED.pop(k, None)
+    if data["jti"] in _SSO_USED:
+        security_event("sso_failed", request, details={"reason": "replay"})
+        raise HTTPException(401, "Kirish havolasi allaqachon ishlatilgan.")
+    _SSO_USED[data["jti"]] = now + 180
+    email = data["email"].strip().lower()
+    user = db.q1("SELECT * FROM users WHERE email = ?", (email,))
+    if user is None or user["status"] != "active" or user["role"] not in ("admin", "moderator"):
+        security_event("sso_failed", request, email=email, details={"reason": "no_staff_user"})
+        raise HTTPException(403, f"{email} uchun AI Studio'da administrator hisobi yo'q. Avval: python manage.py create-admin")
+    dest = next if next.startswith(_SSO_NEXT_OK) and "//" not in next[1:] and "\\" not in next else "/ai-studio-admin/index.html"
+    resp = RedirectResponse(dest, status_code=303)
+    create_session(resp, request, user["id"])
+    security_event("sso_login", request, user["id"], email)
+    return resp
 
 
 @router.post("/logout")

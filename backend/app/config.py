@@ -63,6 +63,7 @@ class Settings:
     ollama_url: str
     public_url: str
     admin_embed_origins: tuple[str, ...]
+    sso_secret: str
     worker_enabled: bool
     log_level: str
 
@@ -125,6 +126,7 @@ def load_settings() -> Settings:
         ollama_url=(os.environ.get("VITRINO_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/"),
         public_url=(os.environ.get("VITRINO_PUBLIC_URL") or "http://localhost:3000").rstrip("/"),
         admin_embed_origins=tuple(o.strip().rstrip("/") for o in (os.environ.get("VITRINO_ADMIN_EMBED_ORIGINS") or "").split(",") if o.strip()),
+        sso_secret=os.environ.get("VITRINO_SSO_SECRET", "").strip(),
         worker_enabled=_bool("VITRINO_WORKER_ENABLED", True),
         log_level=(os.environ.get("VITRINO_LOG_LEVEL") or "INFO").upper(),
     )
